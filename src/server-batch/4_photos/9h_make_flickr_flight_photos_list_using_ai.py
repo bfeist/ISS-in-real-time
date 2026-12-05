@@ -34,9 +34,9 @@ load_dotenv(dotenv_path="../../../.env")
 
 RAW_FOLDER = os.getenv("RAW_FOLDER")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "1_comm"))
-from prompt_context.strata import StrataClient
+from prompt_context.strata import DEFAULT_STRATA_BASE_URL, DEFAULT_STRATA_MODEL, StrataClient
 
-STRATA_API_URL = os.getenv("STRATA_BASE_URL", "http://127.0.0.1:47831/v1")
+STRATA_API_URL = os.getenv("STRATA_BASE_URL", DEFAULT_STRATA_BASE_URL)
 
 # Configuration
 # Process filtered albums (created by 9g_filter_against_existing_photos.py)
@@ -49,7 +49,7 @@ OUTPUT_FOLDER = (
     else None
 )
 
-MODEL_NAME = os.getenv("STRATA_MODEL", "iq3_s")
+MODEL_NAME = os.getenv("STRATA_MODEL", DEFAULT_STRATA_MODEL)
 
 # ============================================================================
 # MULTIPROCESSING CONFIGURATION
@@ -90,9 +90,8 @@ def make_strata_request_full(prompt, model=MODEL_NAME, *, on_event=None):
         client = StrataClient(
             base_url=STRATA_API_URL,
             default_model=model,
-            reasoning_effort="low",
+            reasoning_effort="none",
             request_timeout=REQUEST_TIMEOUT,
-            # Reasoning shares the output budget with the final classification.
             default_options={"temperature": 0.2, "top_p": 0.95, "num_predict": 2048},
         )
         result = client.generate(prompt, on_event=on_event)
@@ -212,6 +211,12 @@ def classify_single_photo(photo_data):
 
 FLIGHT = Photos taken during flight operations (keep these photos)
 ANCILLARY = Ground-based activities (exclude these photos)
+
+Use the title and description to establish where the photo was taken. Treat mission names, crew roles, and generic ISS tags as subject labels. Classify as ANCILLARY when the caption gives no evidence of an in-space setting.
+
+Examples:
+- "An Expedition 70 flight engineer poses with crewmates" (tag: ISS) → ANCILLARY
+- "An Expedition 70 flight engineer poses with crewmates inside the station's Cupola" → FLIGHT
 
 Photo details:
 - Title: {title}
@@ -1114,7 +1119,7 @@ def batch_process_albums():
         print("\nTips for setup:")
         print(f"  1. Make sure {MODEL_NAME} is available in Strata")
         print("  2. Check GPU memory: nvidia-smi")
-        print("  3. Start the Strata desktop app and load Qwen3.8-Flash-Next IQ3_S")
+        print(f"  3. Start the Strata desktop app and load {MODEL_NAME}")
         return False
     else:
         print(f"✅ API connection successful")

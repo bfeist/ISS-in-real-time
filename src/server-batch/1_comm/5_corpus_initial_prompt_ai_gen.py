@@ -51,7 +51,7 @@ from log_db import (
     LOG_STATUS_IN_PROGRESS, parse_zip_metadata,
 )
 from prompt_context.config import PromptContextConfig
-from prompt_context.strata import StrataClient
+from prompt_context.strata import DEFAULT_STRATA_MODEL, StrataClient
 from prompt_context.pipeline import PromptContextPipeline, needs_prompt_generation
 
 # Commonly used ground station names and terminology
@@ -162,7 +162,7 @@ def _worker_task(date: str) -> WorkerResult:
         if settings.get("retry_backoff"):
             strata_kwargs["retry_backoff"] = settings["retry_backoff"]
 
-        strata = StrataClient(reasoning_effort="low", **strata_kwargs)
+        strata = StrataClient(**strata_kwargs)
         pipeline = PromptContextPipeline(config, strata)
 
         def status_callback(stage: str, payload: Dict[str, object]) -> None:
@@ -290,7 +290,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         help="Only consider dates with local comm ZIPs, reusing existing valid corpuses",
     )
     parser.add_argument(
-        "--model", help="Override default Strata model (default: iq3_s)"
+        "--model", help=f"Override STRATA_MODEL (default: {DEFAULT_STRATA_MODEL})"
     )
     parser.add_argument(
         "--workers",

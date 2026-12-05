@@ -252,13 +252,14 @@ class StrataResourceTests(unittest.IsolatedAsyncioTestCase):
                 await ResourceManager().acquire_gpu(GpuTaskType.WHISPERX)
 
     def test_all_real_llm_stages_use_strata_and_same_model(self):
-        settings = load_settings()
+        with patch.dict("os.environ", clear=True), patch("incremental.config.load_dotenv"):
+            settings = load_settings()
         self.assertEqual(settings.gpu.strata_base_url, "http://127.0.0.1:47831/v1")
-        self.assertEqual(settings.gpu.strata_default_model, "iq3_s")
+        self.assertEqual(settings.gpu.strata_default_model, "qwen4-35b-a3b-balanced")
         stages = [s for p in settings.pipelines.values() for s in p.stages
                   if s.gpu_task_type == GpuTaskType.STRATA]
         self.assertEqual({s.id for s in stages}, {"corpus", "ai_classify"})
-        self.assertTrue(all(s.strata_model == "iq3_s" for s in stages))
+        self.assertTrue(all(s.strata_model is None for s in stages))
         corpus = next(s for s in stages if s.id == "corpus")
         self.assertEqual(corpus.work_check_args, ["--check-work"])
 

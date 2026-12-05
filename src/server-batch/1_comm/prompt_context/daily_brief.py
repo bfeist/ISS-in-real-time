@@ -226,6 +226,7 @@ class DailyBriefBuilder:
         for attempt in range(1, 3):
             result = self.strata.generate(
                 prompt,
+                reasoning_effort="low",
                 system="Return only the requested JSON object. Use only the supplied sources; do not invent activities.",
                 options={"temperature": 0.2 if attempt == 1 else 0.0, "num_predict": 2048},
                 on_event=on_event,

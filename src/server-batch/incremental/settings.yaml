@@ -34,7 +34,7 @@ gpu:
 
   # Strata server for LLM inference
   strata_base_url: "http://127.0.0.1:47831/v1"
-  strata_default_model: "iq3_s"
+  strata_default_model: "qwen4-35b-a3b-balanced"
 
   # WhisperX transcription settings
   whisperx_device: "cuda"

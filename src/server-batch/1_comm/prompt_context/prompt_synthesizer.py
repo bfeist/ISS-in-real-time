@@ -116,7 +116,9 @@ class PromptSynthesizer:
         # First attempt: generate initial prompt
         if on_event:
             on_event({"debug": "[PROMPT] Calling Strata (initial generation)"})
-        result = self.strata.generate(prompt, on_event=on_event, max_length=2000)
+        result = self.strata.generate(
+            prompt, reasoning_effort="none", on_event=on_event, max_length=2000
+        )
 
         self._require_complete_response(result)
 
@@ -236,7 +238,7 @@ Previous response:
 Please shorten this glossary to be ≤{PROMPT_CHAR_LIMIT} characters by removing less critical terms. Keep crew names, mission callsigns, and custom terms (Huntsville, Houston, Moscow, Tsukuba, Munich, space-to-ground). Prioritize unique/uncommon spaceflight terms. Output ONLY the shortened glossary, no explanation."""
 
             result = self.strata.generate(
-                refinement_prompt, on_event=on_event, max_length=2000
+                refinement_prompt, reasoning_effort="low", on_event=on_event, max_length=2000
             )
             self._require_complete_response(result)
             text = result.text.strip().replace("\n", " ")
@@ -259,10 +261,10 @@ Please shorten this glossary to be ≤{PROMPT_CHAR_LIMIT} characters by removing
 Previous response:
 {text}
 
-Please expand this glossary by adding more relevant spaceflight terms, acronyms, or technical vocabulary. Aim for around {PROMPT_CHAR_LIMIT} characters. Output ONLY the expanded glossary, no explanation."""
+Keep the existing terms and expand this glossary by adding more relevant spaceflight terms, acronyms, or technical vocabulary. Aim for around {PROMPT_CHAR_LIMIT} characters. Output ONLY the expanded glossary, no explanation."""
 
             result = self.strata.generate(
-                refinement_prompt, on_event=on_event, max_length=2000
+                refinement_prompt, reasoning_effort="low", on_event=on_event, max_length=2000
             )
             self._require_complete_response(result)
             text = result.text.strip().replace("\n", " ")

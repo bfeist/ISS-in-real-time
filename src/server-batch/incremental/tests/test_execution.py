@@ -547,24 +547,23 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status["resource_status"].current_task_type, GpuTaskType.NONE)
 
     async def test_strata_instance_and_host_are_passed_to_stage_process(self):
-        configured = stage("classify", requires_gpu=True,
-                           gpu_task_type=GpuTaskType.STRATA,
-                           strata_model="iq3_s")
+        configured = stage("classify", requires_gpu=True, gpu_task_type=GpuTaskType.STRATA)
         self.settings.pipelines = {"photos": pipeline("photos", [configured])}
         self.settings.gpu.strata_base_url = "http://example.test:47831/v1"
+        self.settings.gpu.strata_default_model = "qwen4-35b-a3b-balanced"
 
-        async def acquire(*args, **kwargs):
-            self.runner.resource_manager._loaded_strata_model = "iq3_s"
-            self.runner.resource_manager._loaded_instance_id = "iq3_s:2"
+        async def acquire(task_type, *, strata_model):
+            self.runner.resource_manager._loaded_strata_model = strata_model
+            self.runner.resource_manager._loaded_instance_id = "native-instance-id"
 
         self.runner.resource_manager.acquire_gpu.side_effect = acquire
         result = await self.runner.run_pipelines()
         self.assertTrue(result.success)
         env = self.runner.script_runner.run.call_args.kwargs["env"]
         self.assertEqual(env["STRATA_BASE_URL"], "http://example.test:47831/v1")
-        self.assertEqual(env["STRATA_MODEL"], "iq3_s")
+        self.assertEqual(env["STRATA_MODEL"], "qwen4-35b-a3b-balanced")
         self.runner.resource_manager.acquire_gpu.assert_awaited_once_with(
-            GpuTaskType.STRATA, strata_model="iq3_s"
+            GpuTaskType.STRATA, strata_model="qwen4-35b-a3b-balanced"
         )
 
     def test_cli_rejects_misspellings_instead_of_reporting_success(self):

@@ -13,7 +13,7 @@
 # 8. comm (entire pipeline; corpus depends on articles.consolidate)
 # 9. aggregation (depends on all data pipelines)
 # The entire comm pipeline runs after the other data pipelines.
-# Photo classification and comm corpus share one IQ3_S load before WhisperX starts.
+# Photo classification and comm corpus share the configured Strata model before WhisperX starts.
 
 # =============================================================================
 # Global Configuration
@@ -175,7 +175,6 @@ pipelines:
         timeout_minutes: 180
         requires_gpu: true
         gpu_task_type: strata
-        strata_model: "iq3_s"
         depends_on_stages: [filter]
         args_template: ""
 
@@ -275,7 +274,6 @@ pipelines:
         timeout_minutes: 120
         requires_gpu: true
         gpu_task_type: strata
-        strata_model: "iq3_s"
         work_check_args: ["--check-work"]
         depends_on_stages: [download]
         # CRITICAL: Corpus needs blog articles for context generation

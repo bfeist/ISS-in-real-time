@@ -1,5 +1,6 @@
 """Strata API regression tests; all HTTP requests are mocked."""
 
+import importlib.util
 import json
 import os
 import sys
@@ -39,11 +40,14 @@ def final_frame():
 
 
 class StrataClientTests(unittest.TestCase):
-    def test_corpus_low_reasoning_is_sent_in_request_payload(self):
-        response = stream_response(delta_frame(content="Corpus"), final_frame())
-        with patch("prompt_context.strata.requests.post", return_value=response) as post:
-            StrataClient(reasoning_effort="low").generate("mission context")
-        self.assertEqual(post.call_args.kwargs["json"]["reasoning_effort"], "low")
+    def test_request_can_override_client_reasoning_effort(self):
+        responses = [stream_response(delta_frame(content="Corpus"), final_frame()) for _ in range(2)]
+        with patch("prompt_context.strata.requests.post", side_effect=responses) as post:
+            client = StrataClient(reasoning_effort="low")
+            client.generate("mission context", reasoning_effort="none")
+            client.generate("mission context")
+        efforts = [call.kwargs["json"]["reasoning_effort"] for call in post.call_args_list]
+        self.assertEqual(efforts, ["none", "low"])
 
     def test_queue_and_prompt_processing_do_not_trigger_generation_watchdog(self):
         for first_delta in ({"content": "OK"}, {"reasoning_content": "Check"}):
@@ -125,7 +129,7 @@ class StrataClientTests(unittest.TestCase):
             {"role": "user", "content": "mission context"},
         ])
         self.assertEqual(payload["max_tokens"], 128)
-        self.assertEqual(payload["reasoning_effort"], "medium")
+        self.assertEqual(payload["reasoning_effort"], "low")
         self.assertNotIn("chat_template_kwargs", payload)
         self.assertEqual(payload["stream_options"], {"include_usage": True})
         self.assertNotIn("num_ctx", payload)
@@ -141,7 +145,7 @@ class StrataClientTests(unittest.TestCase):
         with patch.dict(os.environ, {"LMSTUDIO_MODEL": "old", "OLLAMA_MODEL": "old"}, clear=True):
             client = StrataClient()
         self.assertEqual(client.base_url, "http://127.0.0.1:47831/v1")
-        self.assertEqual(client.default_model, "iq3_s")
+        self.assertEqual(client.default_model, "qwen4-35b-a3b-balanced")
 
     def test_base_url_normalization_and_api_key(self):
         for base in ("http://example.test:47831", "http://example.test:47831/v1/"):
@@ -208,6 +212,20 @@ class StrataClientTests(unittest.TestCase):
             result = StrataClient().generate("test", max_length=3)
         self.assertTrue(result.metrics.was_terminated)
         response.close.assert_called()
+
+    def test_standalone_event_index_accepts_fenced_json(self):
+        path = Path(__file__).resolve().parents[1] / "ai" / "z_gen_daily_summaries_ollama.py"
+        spec = importlib.util.spec_from_file_location("event_index_script", path)
+        event_index_script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(event_index_script)
+
+        events = {"events": [{"timestamp": "01:02:03", "description": "Cargo checkout"}]}
+        response = stream_response(
+            delta_frame(content=f"```json\n{json.dumps(events)}\n```"), final_frame()
+        )
+        with patch("prompt_context.strata.requests.post", return_value=response) as post:
+            self.assertEqual(event_index_script.generate_event_index("station transcript"), events)
+        self.assertEqual(post.call_args.kwargs["json"]["reasoning_effort"], "none")
 
 
 if __name__ == "__main__":

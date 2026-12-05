@@ -10,6 +10,9 @@ from typing import Any, Callable, Dict, List, Optional
 
 import requests
 
+DEFAULT_STRATA_BASE_URL = "http://127.0.0.1:47831/v1"
+DEFAULT_STRATA_MODEL = "qwen4-35b-a3b-balanced"
+
 
 @dataclass(slots=True)
 class GenerationMetrics:
@@ -147,7 +150,7 @@ class StrataClient:
         *,
         base_url: Optional[str] = None,
         default_model: Optional[str] = None,
-        reasoning_effort: str = "medium",
+        reasoning_effort: str = "low",
         request_timeout: int = 300,
         max_retries: int = 3,
         retry_backoff: float = 2.0,
@@ -155,13 +158,11 @@ class StrataClient:
         enable_loop_detection: bool = True,
         loop_detector_config: Optional[Dict[str, Any]] = None,
     ) -> None:
-        self.base_url = base_url or os.getenv(
-            "STRATA_BASE_URL", "http://127.0.0.1:47831/v1"
-        )
+        self.base_url = base_url or os.getenv("STRATA_BASE_URL", DEFAULT_STRATA_BASE_URL)
         self.base_url = self.base_url.rstrip("/")
         if not self.base_url.endswith("/v1"):
             self.base_url += "/v1"
-        self.default_model = default_model or os.getenv("STRATA_MODEL", "iq3_s")
+        self.default_model = default_model or os.getenv("STRATA_MODEL", DEFAULT_STRATA_MODEL)
         self.reasoning_effort = reasoning_effort
         self.request_timeout = request_timeout
         self.max_retries = max_retries
@@ -182,6 +183,7 @@ class StrataClient:
         prompt: str,
         *,
         model: Optional[str] = None,
+        reasoning_effort: Optional[str] = None,
         options: Optional[Dict[str, Any]] = None,
         system: Optional[str] = None,
         suffix: Optional[str] = None,
@@ -200,7 +202,7 @@ class StrataClient:
             "messages": messages,
             "stream": True,
             "stream_options": {"include_usage": True},
-            "reasoning_effort": self.reasoning_effort,
+            "reasoning_effort": reasoning_effort or self.reasoning_effort,
         }
         merged_options = {**self.default_options, **(options or {})}
         for key in ("temperature", "top_p", "top_k", "repeat_penalty"):

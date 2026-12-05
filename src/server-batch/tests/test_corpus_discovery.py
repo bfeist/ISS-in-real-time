@@ -109,15 +109,17 @@ class CorpusDiscoveryTests(unittest.TestCase):
     def test_no_local_zips_is_no_work(self):
         self.assertEqual(json.loads(self.run_main("--check-work")), {"needs_work": False})
 
-    def test_corpus_worker_constructs_client_with_low_reasoning(self):
-        corpus._init_worker({"repo_root": str(self.root), "env_file": str(self.env_file)}, None)
+    def test_corpus_worker_passes_model_override_to_strata(self):
+        corpus._init_worker({
+            "repo_root": str(self.root), "env_file": str(self.env_file), "model": "custom-model",
+        }, None)
         with patch.object(corpus, "StrataClient") as client, patch.object(corpus, "PromptContextPipeline") as pipeline:
             pipeline.return_value.process_date.return_value = SimpleNamespace(
                 skipped=False, characters=10, elapsed_seconds=0.1, prompt_path=self.root / "prompt.txt"
             )
             result = corpus._worker_task("2024-01-01")
         self.assertEqual(result.status, "ok")
-        client.assert_called_once_with(reasoning_effort="low")
+        client.assert_called_once_with(default_model="custom-model")
 
     def test_sqlite_status_wins_after_initial_import_even_if_files_change(self):
         self.zip("2024-01-01")

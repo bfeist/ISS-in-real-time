@@ -168,7 +168,7 @@ def example_debugging():
         """
 {
   "date": "2011-12-06",
-  "model": "iq3_s",
+  "model": "qwen4-35b-a3b-balanced",
   "elapsed_seconds": 45.3,
   "characters": 180,
   "was_terminated": true,

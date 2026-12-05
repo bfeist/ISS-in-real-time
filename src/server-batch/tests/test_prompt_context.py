@@ -162,6 +162,7 @@ class PromptContextTests(unittest.TestCase):
         self.assertEqual(result, (["Cargo transfer"], []))
         self.assertEqual(client.generate.call_count, 2)
         self.assertEqual(client.generate.call_args.kwargs["max_length"], 12000)
+        self.assertEqual(client.generate.call_args.kwargs["reasoning_effort"], "low")
 
     def test_json_extraction_handles_fences_and_unrelated_braces(self) -> None:
         builder = DailyBriefBuilder(self.config, FakeStrataClient([]))

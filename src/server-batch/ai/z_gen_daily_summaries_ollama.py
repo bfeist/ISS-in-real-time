@@ -1,5 +1,6 @@
 import os
 import json
+import re
 import requests
 import csv  # Added import for CSV parsing
 from bs4 import BeautifulSoup
@@ -15,8 +16,8 @@ from datetime import datetime
 S3_FOLDER = os.getenv("S3_FOLDER")
 
 """
-Start the Strata desktop app with Qwen3.8-Flash-Next IQ3_S loaded.
-Uses STRATA_BASE_URL (http://127.0.0.1:47831/v1) and STRATA_MODEL (iq3_s).
+Start Strata with Qwen4-35B-A3B Balanced loaded.
+STRATA_BASE_URL and STRATA_MODEL override the shared Strata defaults.
 """
 
 
@@ -87,7 +88,7 @@ def parse_transcript(url):
 
 def prepare_prompt(blog_contents, transcript):
     """
-    Prepares the prompt for the OpenAI API by combining blog contents and transcript.
+    Prepares the prompt for Strata by combining blog contents and transcript.
 
     Args:
         blog_contents (list of str): List of blog contents.
@@ -127,7 +128,18 @@ def generate_event_index(prompt):
     """
 
     try:
-        content = StrataClient().generate(prompt).text
+        content = StrataClient(reasoning_effort="none").generate(
+            prompt,
+            system=(
+                'Return a JSON object with one key "events" containing an array. '
+                'Each event has a "timestamp" copied from the transcript and a '
+                '"description". Return raw JSON without Markdown fences.'
+            ),
+            options={"num_predict": 4096},
+        ).text
+        fenced = re.fullmatch(r"```(?:json)?\s*\n(.*?)\n```", content, flags=re.I | re.S)
+        if fenced:
+            content = fenced[1]
 
         # Attempt to parse JSON from the response
         try:

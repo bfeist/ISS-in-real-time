@@ -16,8 +16,8 @@ from datetime import datetime
 S3_FOLDER = os.getenv("S3_FOLDER")
 
 """
-Start the Strata desktop app with Qwen3.8-Flash-Next IQ3_S loaded.
-Uses STRATA_BASE_URL (http://127.0.0.1:47831/v1) and STRATA_MODEL (iq3_s).
+Start Strata with Qwen4-35B-A3B Balanced loaded.
+STRATA_BASE_URL and STRATA_MODEL override the shared Strata defaults.
 """
 
 
@@ -95,7 +95,7 @@ def get_topics_summary(blog_contents):
     print("Prompt: ", prompt)
 
     try:
-        content = StrataClient().generate(prompt).text
+        content = StrataClient(reasoning_effort="none").generate(prompt).text
 
         topics = [line.strip() for line in content.splitlines() if line.strip()]
 

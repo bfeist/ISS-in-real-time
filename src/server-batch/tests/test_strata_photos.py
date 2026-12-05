@@ -1,7 +1,6 @@
 """Photo classification integration with mocked Strata chat-completion streams."""
 
 import importlib.util
-import json
 import os
 import unittest
 from pathlib import Path
@@ -14,14 +13,13 @@ class StrataPhotoTests(unittest.TestCase):
         path = Path(__file__).resolve().parents[1] / "4_photos" / "9h_make_flickr_flight_photos_list_using_ai.py"
         spec = importlib.util.spec_from_file_location("strata_photo_script", path)
         cls.photos = importlib.util.module_from_spec(spec)
-        with patch.dict(os.environ, {"RAW_FOLDER": str(path.parent),
-                                     "STRATA_MODEL": "iq3_s"}):
+        with patch.dict(os.environ, clear=True), patch("dotenv.load_dotenv"):
             spec.loader.exec_module(cls.photos)
 
     def test_classification_consumes_answer_and_preserves_photo_metadata(self):
         response = Mock()
         response.iter_lines.return_value = iter([
-            b'data: {"model":"iq3_s","choices":[{"delta":{"content":"FLIGHT"},"finish_reason":null}]}',
+            b'data: {"model":"qwen4-35b-a3b-balanced","choices":[{"delta":{"content":"FLIGHT"},"finish_reason":null}]}',
             b'data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"completion_tokens":1}}',
         ])
         photo = {"id": "123", "title": "Crew", "description": "Aboard the ISS"}
@@ -31,9 +29,9 @@ class StrataPhotoTests(unittest.TestCase):
         self.assertEqual(result["photo_id"], "123")
         self.assertEqual(result["response"], "FLIGHT")
         self.assertEqual(result["photo_index"], 7)
-        self.assertEqual(post.call_args.kwargs["json"]["model"], "iq3_s")
+        self.assertEqual(post.call_args.kwargs["json"]["model"], "qwen4-35b-a3b-balanced")
         self.assertEqual(post.call_args.kwargs["json"]["max_tokens"], 2048)
-        self.assertEqual(post.call_args.kwargs["json"]["reasoning_effort"], "low")
+        self.assertEqual(post.call_args.kwargs["json"]["reasoning_effort"], "none")
 
     def test_reasoning_is_preserved_but_only_final_answer_is_classified(self):
         response = Mock()
