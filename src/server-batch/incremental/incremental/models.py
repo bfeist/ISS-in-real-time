@@ -138,6 +138,7 @@ class StageConfig:
     args_template: str = ""
     work_check_args: list[str] = field(default_factory=list)
     enabled: bool = True
+    run_on_unraid: bool = False
 
 
 @dataclass

@@ -168,6 +168,7 @@ def parse_stage_config(stage_data: dict[str, Any]) -> StageConfig:
         cross_dependencies=stage_data.get("cross_dependencies", []),
         args_template=stage_data.get("args_template", ""),
         work_check_args=stage_data.get("work_check_args", []),
+        run_on_unraid=stage_data.get("run_on_unraid", False),
         enabled=stage_data.get("enabled", True),
     )
 
@@ -374,7 +375,7 @@ db_path: "${ISSIRT_STATE_DB_PATH:-./data/incremental.db}"
 # Data paths (can use environment variables)
 paths:
   server_batch_dir: "${ISSIRT_SERVER_BATCH_DIR:-.}"
-  web_data_root: "${WEB_DATA_ROOT:-./web_assets}"
+  web_data_root: "${WEB_ASSETS_FOLDER:-./web_assets}"
   raw_audio_folder: "${RAW_AUDIO_FOLDER:-./raw/audio}"
   raw_transcribed_folder: "${RAW_TRANSCRIBED_FOLDER:-./raw/transcribed}"
   photos_folder: "${PHOTOS_FOLDER:-./raw/photos}"
@@ -498,11 +499,11 @@ pipelines:
 # Database path
 ISSIRT_STATE_DB_PATH=./data/incremental.db
 
-# Data paths
-WEB_DATA_ROOT=/path/to/web_assets
-RAW_AUDIO_FOLDER=/path/to/raw/audio
-RAW_TRANSCRIBED_FOLDER=/path/to/raw/transcribed
-PHOTOS_FOLDER=/path/to/raw/photos
+# Optional overrides for paths inherited from the project .env
+# WEB_DATA_ROOT=/path/to/web_assets
+# RAW_AUDIO_FOLDER=/path/to/raw/audio
+# RAW_TRANSCRIBED_FOLDER=/path/to/raw/transcribed
+# PHOTOS_FOLDER=/path/to/raw/photos
 
 # GPU/AI settings
 STRATA_BASE_URL=http://127.0.0.1:47831/v1

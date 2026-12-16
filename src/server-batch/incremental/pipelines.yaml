@@ -4,7 +4,7 @@
 #
 # Run order and dependencies:
 # 1. articles (independent) - MUST run before comm.corpus
-# 2. flights (independent, currently all-up not incremental)
+# 2. flights (independent, reuses unchanged mission pages)
 # 3. photos_earth (independent)
 # 4. photos_flickr (independent)
 # 5. clouds (independent)
@@ -12,6 +12,7 @@
 # 7. ephemera (independent)
 # 8. comm (entire pipeline; corpus depends on articles.consolidate)
 # 9. aggregation (depends on all data pipelines)
+# 10. interserver (publishes the aggregated web assets)
 # The entire comm pipeline runs after the other data pipelines.
 # Photo classification and comm corpus share the configured Strata model before WhisperX starts.
 
@@ -49,12 +50,14 @@ pipelines:
       - id: fetch_urls
         name: "Fetch Blog URLs"
         script: "2_articles/6c_raw_blog_urls.py"
+        run_on_unraid: true
         timeout_minutes: 30
         args_template: ""
 
       - id: fetch_articles
         name: "Fetch Blog Articles"
         script: "2_articles/6d_raw_blog_articles.py"
+        run_on_unraid: true
         timeout_minutes: 60
         depends_on_stages: [fetch_urls]
         args_template: ""
@@ -62,6 +65,7 @@ pipelines:
       - id: consolidate
         name: "Consolidate Blog Articles"
         script: "2_articles/6j_web_consolidate_blog_articles.py"
+        run_on_unraid: true
         timeout_minutes: 30
         depends_on_stages: [fetch_articles]
         args_template: ""
@@ -69,13 +73,13 @@ pipelines:
   # ---------------------------------------------------------------------------
   # 2. Flights Pipeline - Flight/Crew data
   # Scripts: 5a, 5c, 6, 11
-  # NOTE: Currently all-up processing, not truly incremental
+  # Refresh the lists and check mission article edits in batches.
   # ---------------------------------------------------------------------------
   flights:
     name: "Station Flights"
     enabled: true
     depends_on: []
-    run_strategy: batch # All-up, not incremental yet
+    run_strategy: batch
     max_concurrent: 1
 
     stages:
@@ -83,14 +87,14 @@ pipelines:
         name: "Fetch Flights"
         script: "3_flights/5a_web_flights.py"
         timeout_minutes: 30
-        args_template: ""
+        args_template: "--incremental"
 
       - id: supply
         name: "Fetch Supply Flights"
         script: "3_flights/5c_web_flights_supply.py"
         timeout_minutes: 30
         depends_on_stages: [flights]
-        args_template: ""
+        args_template: "--incremental"
 
       - id: crew
         name: "Generate Crew Arrivals/Departures"
@@ -108,9 +112,7 @@ pipelines:
   # ---------------------------------------------------------------------------
   # 3. Photos Earth Pipeline - Earth photography
   # Scripts: 9_web_earth_photography.py
-  # Strategy:
-  #   - Stage 1: Today to 60 days ago, overwrite (catch retroactive additions)
-  #   - Stage 2: 60 days ago to 6 months ago, skip existing
+  # Refresh through today with 30 days of overlap before the last successful run.
   # ---------------------------------------------------------------------------
   photos_earth:
     name: "Earth Photography"
@@ -123,17 +125,8 @@ pipelines:
       - id: fetch_recent
         name: "Fetch Recent Earth Photos (overwrite)"
         script: "4_photos/9_web_earth_photography.py"
-        timeout_minutes: 30
-        # Today backwards to 60 days ago, overwrite to catch retroactive additions
-        args_template: "--stop-date {recent_60_days} --overwrite"
-
-      - id: fetch_backfill
-        name: "Fetch Earth Photos (6 month backfill)"
-        script: "4_photos/9_web_earth_photography.py"
         timeout_minutes: 60
-        depends_on_stages: [fetch_recent]
-        # 60 days ago backwards to 6 months ago, skip existing
-        args_template: "--start-date {recent_60_days} --stop-date {recent_180_days}"
+        args_template: "--start-date {until_date} --stop-date {since_date} --overwrite"
 
   # ---------------------------------------------------------------------------
   # 4. Photos Flickr Pipeline - JSC Flickr albums
@@ -165,6 +158,7 @@ pipelines:
       - id: filter
         name: "Filter Against Existing"
         script: "4_photos/9g_filter_flickr_against_existing_photos.py"
+        run_on_unraid: true
         timeout_minutes: 30
         depends_on_stages: [metadata]
         args_template: ""
@@ -181,6 +175,7 @@ pipelines:
       - id: web
         name: "Generate Web Assets"
         script: "4_photos/9i_web_flickr_flight_photos.py"
+        run_on_unraid: true
         timeout_minutes: 30
         depends_on_stages: [ai_classify]
         args_template: ""
@@ -294,6 +289,7 @@ pipelines:
       - id: web
         name: "Generate Web Assets"
         script: "1_comm/3_web_comm.py"
+        run_on_unraid: true
         timeout_minutes: 60
         depends_on_stages: [transcribe]
         args_template: "--start-date {since_date} --end-date {until_date}  {overwrite_flag}"
@@ -301,7 +297,7 @@ pipelines:
   # ---------------------------------------------------------------------------
   # 9. Aggregation Pipeline - Final metadata and stats
   # Scripts: 10_web_data_availability, 11_web_first_comm_each_day, 12_make_stats
-  # Runs last after all data pipelines complete
+  # Runs after all data pipelines complete
   # ---------------------------------------------------------------------------
   aggregation:
     name: "Data Aggregation & Stats"
@@ -314,12 +310,14 @@ pipelines:
       - id: availability
         name: "Generate Data Availability"
         script: "10_web_data_availability.py"
+        run_on_unraid: true
         timeout_minutes: 30
         args_template: ""
 
       - id: first_comm
         name: "First Comm Each Day"
         script: "11_web_first_comm_each_day.py"
+        run_on_unraid: true
         timeout_minutes: 30
         depends_on_stages: [availability]
         args_template: ""
@@ -327,6 +325,20 @@ pipelines:
       - id: stats
         name: "Generate Stats"
         script: "12_make_stats.py"
+        run_on_unraid: true
         timeout_minutes: 30
         depends_on_stages: [first_comm]
         args_template: ""
+
+  interserver:
+    name: "Publish Web Assets to InterServer"
+    enabled: true
+    # Partial updates can omit aggregation. Wait for every selected producer too.
+    depends_on: [comm, articles, flights, photos_earth, photos_flickr, clouds, eva, ephemera, aggregation]
+    run_strategy: batch
+    stages:
+      - id: sync
+        name: "Sync Web Assets"
+        script: "sync_interserver.py"
+        timeout_minutes: 180
+        args_template: "--start-date {since_date} --end-date {until_date} {dry_run_flag}"

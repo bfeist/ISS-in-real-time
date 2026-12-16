@@ -7,6 +7,7 @@ import asyncio
 import io
 import os
 import sys
+import tarfile
 import tempfile
 import unittest
 from datetime import date
@@ -25,6 +26,7 @@ from incremental.planning import build_execution_plan
 from incremental.resources import ResourceManager
 from incremental.script_runner import ScriptResult, ScriptRunner
 from incremental.state import StateDatabase, ZipFileTracker
+from incremental.unraid import UnraidSession
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "1_comm"))
 from log_db import CommTranscriptionLog
@@ -141,14 +143,21 @@ class PlanningTests(unittest.TestCase):
         self.assertEqual(len(set(stages)), 25)
         self.assertLess(stages.index(("photos_flickr", "ai_classify")), stages.index(("comm", "download")))
         self.assertLess(stages.index(("ephemera", "orbits")), stages.index(("comm", "download")))
-        self.assertEqual(stages[-7:], [
+        self.assertEqual(stages[-8:], [
             ("comm", "download"), ("comm", "corpus"),
             ("comm", "transcribe"), ("comm", "web"),
             ("aggregation", "availability"), ("aggregation", "first_comm"),
-            ("aggregation", "stats"),
+            ("aggregation", "stats"), ("interserver", "sync"),
         ])
         self.assertEqual([s.id for s in configured["comm"].stages],
                          ["download", "corpus", "transcribe", "web"])
+
+    def test_publish_waits_for_selected_producers_when_aggregation_is_omitted(self):
+        configured = load_pipelines(Path(__file__).resolve().parents[1])
+        self.assertEqual(set(configured["interserver"].depends_on),
+                         {"aggregation", *configured["aggregation"].depends_on})
+        plan = build_execution_plan(configured, ["interserver", "comm"])
+        self.assertEqual([p.id for p in plan], ["comm", "interserver"])
 
     def test_partial_comm_update_keeps_all_comm_stages_and_omits_photos(self):
         configured = load_pipelines(Path(__file__).resolve().parents[1])
@@ -195,6 +204,27 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.runner.resource_manager.acquire_gpu = AsyncMock()
         self.runner.resource_manager.release_gpu = AsyncMock()
         self.runner.resource_manager.shutdown = AsyncMock()
+
+    async def test_unraid_work_uses_stage_output_callback_and_cleans_up_after_failure(self):
+        self.settings.paths.web_data_root = Path("//nas/share/web")
+        self.settings.paths.raw_folder = Path("//nas/share/raw")
+        self.settings.pipelines["source"].stages[0].run_on_unraid = True
+        events = []
+
+        async def fail_remote(script, args, timeout, on_output):
+            on_output("stdout", "Scanned 100 files")
+            on_output("stderr", "Could not write manifest")
+            return script_result(False)
+
+        with patch("incremental.orchestrator.UnraidSession", autospec=True) as session:
+            remote = session.return_value
+            remote.run.side_effect = fail_remote
+            result = await self.runner.run_pipelines(on_progress=lambda *event: events.append(event))
+            self.assertFalse(result.success)
+            self.assertIn(("source", "build", "Scanned 100 files"), events)
+            self.assertIn(("source", "build", "Could not write manifest"), events)
+            remote.close.assert_awaited_once()
+            self.runner.script_runner.run.assert_not_awaited()
 
     def configure_comm_last_update(self):
         self.settings.pipelines = {
@@ -576,16 +606,70 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotEqual(result.exit_code, 0)
                 self.assertIn("Unknown", result.output)
 
-    def test_cli_dry_run_does_not_open_persistent_database(self):
+    def test_cli_dry_run_does_not_open_writable_persistent_database(self):
         with (
             patch("incremental.cli.load_settings", return_value=self.settings),
-            patch(
-                "incremental.cli.get_state_db", side_effect=AssertionError("persistent DB opened")
-            ),
+            patch("incremental.cli.StateDatabase", wraps=StateDatabase) as open_db,
         ):
             result = CliRunner().invoke(main, ["update", "--dry-run"])
+        open_db.assert_called_once_with(self.settings.db_path, read_only=True)
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertIn("Would process", result.output)
+
+    async def test_earth_photos_uses_30_days_before_last_success_even_with_since(self):
+        earth = load_pipelines(Path(__file__).resolve().parents[1])["photos_earth"]
+        self.settings.pipelines = {"photos_earth": earth}
+        for pid, sid, started, status in [
+            ("photos_earth", "fetch_recent", "2024-03-31", "success"),
+            ("photos_earth", "fetch_recent", "2024-04-05", "failed"),
+            ("photos_earth", "fetch_recent", "2024-04-06", "cancelled"),
+            ("photos_earth", "fetch_backfill", "2024-04-07", "success"),
+            ("articles", "fetch_recent", "2024-04-08", "success"),
+        ]:
+            run_id = self.db.start_run(pid, sid)
+            self.db._conn.execute("UPDATE pipeline_runs SET started_at=? WHERE id=?", (started, run_id))
+            self.db.complete_run(run_id, status)
+        with patch("incremental.orchestrator.date", wraps=date) as clock:
+            clock.today.return_value = date(2024, 4, 9)
+            messages = []
+            result = await self.runner.run_pipelines(
+                since=date(2024, 1, 1), on_progress=lambda *event: messages.append(event[-1])
+            )
+        self.assertTrue(result.success, result.errors)
+        self.runner.script_runner.run.assert_awaited_once()
+        self.assertEqual(self.runner.script_runner.run.call_args.kwargs["args"],
+                         ["--start-date", "2024-04-09", "--stop-date", "2024-03-01", "--overwrite"])
+        self.assertIn("Processing item 1/1: 2024-03-01_to_2024-04-09", messages)
+
+    def test_earth_photo_preview_uses_saved_history_or_30_days_before_today(self):
+        earth = load_pipelines(Path(__file__).resolve().parents[1])["photos_earth"]
+        self.settings.pipelines = {"photos_earth": earth}
+        self.settings.db_path = Path(self.tmp.name) / "history.db"
+        with patch("incremental.cli.load_settings", return_value=self.settings), patch(
+            "incremental.orchestrator.date", wraps=date
+        ) as clock:
+            clock.today.return_value = date(2026, 1, 31)
+            preview = CliRunner().invoke(main, ["update", "-p", "photos_earth", "--dry-run"])
+            self.assertEqual(preview.exit_code, 0, preview.output)
+            self.assertIn("2026-01-01", preview.output)
+            self.assertFalse(self.settings.db_path.exists())
+            backfill = CliRunner().invoke(
+                main, ["update", "-p", "photos_earth", "--since", "2025-09-20", "--dry-run"]
+            )
+            self.assertEqual(backfill.exit_code, 0, backfill.output)
+            self.assertIn("2026-01-01", backfill.output)
+
+            history = StateDatabase(self.settings.db_path)
+            try:
+                run_id = history.start_run("photos_earth", "fetch_recent")
+                history._conn.execute("UPDATE pipeline_runs SET started_at='2025-11-08' WHERE id=?", (run_id,))
+                history.complete_run(run_id, "success")
+                preview = CliRunner().invoke(main, ["update", "-p", "photos_earth", "--dry-run"])
+                self.assertEqual(preview.exit_code, 0, preview.output)
+                self.assertIn("2025-10-09", preview.output)
+                self.assertEqual(len(history.get_recent_runs()), 1)
+            finally:
+                history._conn.close()
 
     def test_cli_activity_preserves_complete_literal_lines_at_normal_brightness(self):
         messages = [
@@ -639,6 +723,41 @@ class ResourceManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(manager.current_task, GpuTaskType.NONE)
 
 
+class UnraidSessionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_one_bundle_contains_only_selected_code_and_runtime_files(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for name in ("selected.py", "batch_progress.py", "other.py", ".env"):
+                (root / name).write_text(name)
+            paths = PathsConfig(
+                server_batch_dir=root, raw_folder=Path("//nas/share/raw"),
+                web_data_root=Path("//nas/share/web assets"),
+            )
+            uploads = []
+
+            async def command(cmd, **kwargs):
+                if "tar --touch" in cmd[-1]:
+                    with tarfile.open(fileobj=kwargs["stdin"], mode="r:gz") as bundle:
+                        uploads.append(set(bundle.getnames()))
+                        self.assertEqual(bundle.extractfile("selected.py").read(), b"selected.py")
+                return script_result()
+
+            runner = ScriptRunner()
+            runner.run_command = AsyncMock(side_effect=command)
+            session = UnraidSession(paths, {"selected.py"}, runner)
+            try:
+                for _ in range(2):
+                    result = await session.run("selected.py", [], 1, None)
+                    self.assertTrue(result.success)
+            finally:
+                await session.close()
+            self.assertEqual(uploads, [{
+                "selected.py", "batch_progress.py", "requirements.txt", "supervisor.py",
+            }])
+            self.assertEqual(runner.run_command.await_count, 4)  # upload, two runs, cleanup
+            self.assertIn(session.directory, runner.run_command.call_args.args[0][-1])
+
+
 class ScriptRunnerTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -664,6 +783,29 @@ class ScriptRunnerTests(unittest.IsolatedAsyncioTestCase):
         result = await self.runner.run(self.script, timeout_minutes=0.005)
         self.assertFalse(result.success)
         self.assertTrue(result.timed_out)
+
+    async def test_progress_after_a_long_line_arrives_before_exit(self):
+        self.script.write_text(
+            "import sys, time\nprint('x' * 200000)\nprint('ready', file=sys.stderr)\n"
+            "print('still running', flush=True)\ntime.sleep(30)\n"
+        )
+        ready = asyncio.Event()
+        events = []
+
+        def record(stream, line):
+            events.append((stream, line))
+            if ("stdout", "still running") in events and ("stderr", "ready") in events:
+                ready.set()
+
+        task = asyncio.create_task(self.runner.run(self.script, on_output=record))
+        try:
+            await asyncio.wait_for(ready.wait(), timeout=5)
+            self.assertFalse(task.done())
+            self.assertIn(("stdout", "x" * 200000), events)
+        finally:
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
 
     async def test_cancellation_terminates_the_actual_subprocess(self):
         self.script.write_text("import time\nprint('ready', flush=True)\ntime.sleep(60)\n")

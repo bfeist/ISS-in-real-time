@@ -25,8 +25,9 @@ from .models import (
 )
 from .planning import build_execution_plan
 from .resources import ResourceManager
-from .script_runner import ScriptRunner
+from .script_runner import ScriptResult, ScriptRunner
 from .state import StateDatabase, ZipFileTracker
+from .unraid import UnraidSession
 
 logger = logging.getLogger(__name__)
 
@@ -140,6 +141,7 @@ class Orchestrator:
             strata_base_url=settings.gpu.strata_base_url,
         )
         self._shutdown = False
+        self._unraid: UnraidSession | None = None
         self._current_pipeline: str | None = None
         self._current_stage: str | None = None
         self._completed_stages: dict[str, set[str]] = (
@@ -201,6 +203,17 @@ class Orchestrator:
             # Get pipelines to run and track which are skipped
             all_enabled = [p for p in self.settings.pipelines.values() if p.enabled]
             pipelines = build_execution_plan(self.settings.pipelines, pipeline_ids)
+            # Resolved mapped drives on Windows also have UNC paths. Local data
+            # directories continue to use the workstation interpreter.
+            paths = self.settings.paths
+            remote_scripts = {
+                stage.script for pipeline in pipelines for stage in pipeline.stages
+                if stage.run_on_unraid
+            }
+            if remote_scripts and all(
+                path.as_posix().startswith("//") for path in (paths.web_data_root, paths.raw_folder)
+            ):
+                self._unraid = UnraidSession(paths, remote_scripts, self.script_runner)
 
             # Track which pipelines are being skipped (enabled but not in run list)
             if pipeline_ids is not None:
@@ -262,7 +275,8 @@ class Orchestrator:
                         on_progress,
                         pipeline.id,
                         stage.id,
-                        f"Starting stage: {stage.name}",
+                        f"Starting stage: {stage.name}"
+                        + (" (Unraid)" if stage.run_on_unraid and self._unraid else ""),
                     )
 
                     # Check stage dependencies
@@ -378,6 +392,14 @@ class Orchestrator:
         finally:
             self._current_pipeline = None
             self._current_stage = None
+            if self._unraid is not None:
+                try:
+                    await self._unraid.close()
+                except Exception as exc:
+                    logger.error("%s", exc)
+                    errors.append(str(exc))
+                finally:
+                    self._unraid = None
             if not dry_run:
                 try:
                     await self.resource_manager.shutdown()
@@ -526,14 +548,20 @@ class Orchestrator:
                         "PYTHONIOENCODING": "utf-8",  # Fix Unicode output issues
                         "STRATA_BASE_URL": self.settings.gpu.strata_base_url,
                     }
-                    if stage.work_check_args:
-                        check = await self.script_runner.run(
-                            script_path=script_path,
-                            args=[*args, *stage.work_check_args],
-                            timeout_minutes=stage.timeout_minutes,
-                            env=script_env,
-                            on_output=_make_output_handler(pipeline.id, stage.id, on_progress),
+                    on_output = _make_output_handler(pipeline.id, stage.id, on_progress)
+
+                    async def run_script(arguments: list[str]) -> ScriptResult:
+                        if stage.run_on_unraid and self._unraid:
+                            return await self._unraid.run(
+                                stage.script, arguments, stage.timeout_minutes, on_output
+                            )
+                        return await self.script_runner.run(
+                            script_path=script_path, args=arguments, timeout_minutes=stage.timeout_minutes,
+                            env=script_env, on_output=on_output,
                         )
+
+                    if stage.work_check_args:
+                        check = await run_script([*args, *stage.work_check_args])
                         if not check.success:
                             raise RuntimeError(
                                 f"Work check failed: {check.error_message or check.stderr or check.stdout or check.exit_code}"
@@ -574,15 +602,7 @@ class Orchestrator:
 
                     if self.resource_manager.loaded_strata_model:
                         script_env["STRATA_MODEL"] = self.resource_manager.loaded_strata_model
-                    result = await self.script_runner.run(
-                        script_path=script_path,
-                        args=args,
-                        timeout_minutes=stage.timeout_minutes,
-                        env=script_env,
-                        on_output=_make_output_handler(
-                            pipeline.id, stage.id, on_progress
-                        ),
-                    )
+                    result = await run_script(args)
 
                     if result.success:
                         items_processed += 1
@@ -661,6 +681,18 @@ class Orchestrator:
         Returns:
             List of work items to process
         """
+        if pipeline.id == "photos_earth" and stage.id == "fetch_recent":
+            today = date.today()
+            last_run = self.state_db.last_successful_run_date(pipeline.id, stage.id) or today
+            oldest = last_run - timedelta(days=30)
+            return [WorkItem(
+                item_type="date_range",
+                item_id=f"{oldest}_to_{today}",
+                pipeline_id=pipeline.id,
+                stage_id=stage.id,
+                metadata={"since_date": oldest.isoformat(), "until_date": today.isoformat()},
+            )]
+
         # For comm.download, always run - the script discovers new ZIPs from IA
         # The download script handles the discovery and only downloads what's missing
         if "download" in stage.id.lower() and "comm" in pipeline.id.lower():

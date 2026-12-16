@@ -69,14 +69,95 @@ uv run issirt-incremental update --skip articles --dry-run
 | eva           | EVA (spacewalk) information                            | -                |
 | ephemera      | Ephemera and orbit count                               | -                |
 | aggregation   | Data availability and aggregated stats                 | -                |
+| interserver   | Publish processed web assets from Unraid using rsync over SSH | -          |
 
-## Other Commands
+Earth photography refreshes every date from today back to exactly 30 days
+before the start date of its last successful `photos_earth.fetch_recent` run,
+including both endpoints. The first run uses today as its reference.
+Earth photos uses this same window when the command includes `--since`.
+Failed NASA queries stop the stage before
+it writes a partial manifest for the affected day.
+
+### Running archive stages on Unraid
+
+Start the usual `uv run issirt-incremental update` on Proprius. With both
+data roots on the Unraid share, the stages marked `run_on_unraid: true` in
+`pipelines.yaml` execute there. These include all three article stages, Flickr filtering
+and web output, comm web output, and all three aggregation stages. Local data roots use
+the workstation interpreter. The scheduler, state database, Strata and
+WhisperX run on Proprius.
+
+At the first remote stage, the runner sends the selected working-tree scripts,
+their progress helper and the pinned CPU dependencies list to a private
+directory under `/tmp` over the same WSL SSH connection used for publishing.
+Unraid runs them with uv against the native share paths. Set `ISSIRT_UNRAID_USER`
+to the SMB account that owns the archive (`feist` on Proprius). The runner uses
+the `users` group and defaults to `nobody` when the variable is unset.
+The uv environment is cached under `/mnt/user/appdata/issirt-incremental/uv-cache`.
+The runner removes its script directory when the update ends.
+
+Flickr web output uses the album filename order observed on Proprius after
+classification. This preserves which album supplies a day's manifest when
+albums overlap. Unraid reads the album contents and writes the manifests.
+
+The scrolling activity log identifies each remote stage and streams both
+stdout and stderr. Aggregation tasks report their current counts and percentage
+about every five seconds while advancing. Stage failures block dependent work.
+A timeout or cancellation closes the SSH input stream and stops the remote
+process group. Use `update --dry-run` to preview stage placement.
+
+### Publishing to InterServer
+
+A full update publishes after aggregation succeeds. To retry the transfer using
+the assets already on Unraid, run these commands from `src/server-batch/incremental`.
+
+```powershell
+# Preview file transfers and deletions against the actual server
+uv run python ../sync_interserver.py --dry-run
+
+# Publish existing assets
+uv run issirt-incremental update -p interserver
+```
+
+Use `update --skip interserver` for a processing-only run. The pipeline's
+`update --dry-run` previews the execution plan. The script's `--dry-run` runs
+the comparison against InterServer.
+
+On Proprius, the script uses the default WSL distribution's SSH client to log
+in to Unraid as `root`. It translates the configured `WEB_ASSETS_FOLDER` UNC
+path to `/mnt/user/<share>/...` and runs rsync there. Unraid sends the files
+directly to InterServer as `bfeist`. Both SSH hops use their existing keys
+and known host entries, so the scheduled job can run unattended.
+
+The sync mirrors root files, the current year's `activity_summaries`,
+`blog_articles`, `comm`, `photos_earth` and `ephemera`, and the complete
+`photos_flickr`, `photos_manual`, `videoIa` and `station_timelines` directories.
+For a backfill, `update --since YYYY-MM-DD` includes each calendar year from
+that date through today. Inside the selected directories, rsync deletes files
+removed on Unraid. Remote-only root files such as `stats.html`, other years,
+and unrelated directories are preserved.
+
+## Flight updates
+
+The crewed and supply stages use `--incremental`. Each run reads both Wikipedia
+lists and checks the latest article edits in groups of up to 50. It only downloads
+individual pages for new flights, edited articles, or records missing infobox
+details. List fields such as supply undocking dates still refresh every run.
+
+The scripts reuse `flights.json` and `flights_supply.json` in `WEB_ASSETS_FOLDER`.
+Each file's modification time marks the start of its last successful run. Preserve
+that timestamp when copying the files. A failed revision query stops the stage
+without replacing its file or falling back to a full scrape. A missing file
+triggers a full build. To rebuild after changing an infobox parser, run the
+corresponding script directly without `--incremental`.
 
 The flights pipeline refreshes incomplete or ongoing expedition metadata from
 NASA and checks consecutive new expedition numbers, stopping at the first 404.
 Completed expeditions are skipped. Existing patch URLs are reused; missing patches
 are retried at most weekly using a local `3_flights/.cache/` file. Each Commons
 lookup uses at most three batched requests, paced one second apart.
+
+## Other Commands
 
 ```bash
 # View status of all pipelines
@@ -190,6 +271,7 @@ Key dependencies:
 
 - `eva` depends on `flights`
 - `aggregation` depends on `comm`, `articles`, `flights`, `photos_earth`, `photos_flickr`, `clouds`, `eva`, `ephemera`
+- `interserver` waits for aggregation and every data pipeline selected in the update
 - Stage dependencies within `comm`: download → corpus → transcribe → web
 
 The update completes the other data pipelines (including Flickr classification),

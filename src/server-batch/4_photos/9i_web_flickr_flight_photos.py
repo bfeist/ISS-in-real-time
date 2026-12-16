@@ -24,6 +24,7 @@ Features:
 - Overwrites existing output files completely on each run (no merging)
 """
 
+import argparse
 import os
 import json
 import re
@@ -520,7 +521,7 @@ def save_photos_by_date(photos: List[Dict]) -> Dict[str, int]:
     return {"files_created": files_created, "photos_saved": photos_saved}
 
 
-def find_flight_albums() -> List[Path]:
+def find_flight_albums(album_order: Optional[Path] = None) -> List[Path]:
     """
     Find all flight photo album JSON files (ending with _flight.json)
 
@@ -534,6 +535,12 @@ def find_flight_albums() -> List[Path]:
     try:
         input_path = Path(INPUT_FOLDER)
         flight_files = list(input_path.glob("*_flight.json"))
+        if album_order is not None:
+            names = json.loads(album_order.read_text(encoding="utf-8"))
+            by_name = {path.name: path for path in flight_files}
+            if len(names) != len(by_name) or set(names) != by_name.keys():
+                raise ValueError("Classified albums changed between listing and processing")
+            flight_files = [by_name[name] for name in names]
 
         print(f"✅ Found {len(flight_files)} flight album files")
         return flight_files
@@ -612,7 +619,7 @@ def process_album(album_data: Dict, filename: str) -> Dict[str, int]:
         return {"processed": len(photos), "valid": 0, "saved": 0, "files_created": 0}
 
 
-def main():
+def main(album_order: Optional[Path] = None):
     """
     Main function to process all flight albums and generate web-ready manifests
     """
@@ -653,7 +660,7 @@ def main():
     os.makedirs(OUTPUT_FOLDER, exist_ok=True)
 
     # Find all flight album files
-    flight_albums = find_flight_albums()
+    flight_albums = find_flight_albums(album_order)
     if not flight_albums:
         print("❌ No flight albums found to process")
         return False
@@ -764,5 +771,7 @@ def main():
 
 
 if __name__ == "__main__":
-    success = main()
+    parser = argparse.ArgumentParser(description="Generate daily Flickr manifests")
+    parser.add_argument("--album-order", type=Path, help="JSON list of classified album filenames in processing order")
+    success = main(parser.parse_args().album_order)
     exit(0 if success else 1)

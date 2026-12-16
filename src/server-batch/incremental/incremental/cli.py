@@ -41,11 +41,13 @@ def get_settings(ctx: click.Context) -> Settings:
     return ctx.obj["settings"]
 
 
-def get_state_db(ctx: click.Context) -> StateDatabase:
+def get_state_db(ctx: click.Context, *, read_only: bool = False) -> StateDatabase:
     """Get state database from context, creating if needed."""
     if "state_db" not in ctx.obj:
         settings = get_settings(ctx)
-        ctx.obj["state_db"] = StateDatabase(settings.db_path)
+        db = StateDatabase(settings.db_path, read_only=read_only)
+        ctx.obj["state_db"] = db
+        ctx.call_on_close(db.close)
     return ctx.obj["state_db"]
 
 
@@ -326,7 +328,7 @@ def run(
     from .orchestrator import Orchestrator
 
     settings = get_settings(ctx)
-    db = StateDatabase(Path(":memory:")) if dry_run else get_state_db(ctx)
+    db = get_state_db(ctx, read_only=dry_run)
     zip_tracker = ZipFileTracker(settings.paths.server_batch_dir)
 
     if stage:
@@ -612,7 +614,7 @@ def update(
     from .orchestrator import Orchestrator
 
     settings = get_settings(ctx)
-    db = StateDatabase(Path(":memory:")) if dry_run else get_state_db(ctx)
+    db = get_state_db(ctx, read_only=dry_run)
     zip_tracker = ZipFileTracker(settings.paths.server_batch_dir)
 
     # Determine which pipelines to run

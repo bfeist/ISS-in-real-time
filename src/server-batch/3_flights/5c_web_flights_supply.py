@@ -1,21 +1,21 @@
-from bs4 import BeautifulSoup
-import re
-import pprint
-from dotenv import load_dotenv
-import requests
 import os
-import json
+import re
+import sys
 import time
+from pathlib import Path
+from urllib.parse import urljoin
+
+from bs4 import BeautifulSoup
 from dateutil import parser
+from dotenv import load_dotenv
+from flight_updates import missions_to_fetch, write_flights
 from wikimedia import convert_wikimedia_url
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from wikipedia_client import fetch_wikipedia_html, wikipedia_session
 
 load_dotenv(dotenv_path="../../../.env")
 WEB_ASSETS_FOLDER = os.getenv("WEB_ASSETS_FOLDER")
-
-headers = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"
-}
-
 
 # Helper function for date extraction
 def extract_date(date_str):
@@ -69,8 +69,10 @@ def clean_text(text):
 
 # Scrape the uncrewed spaceflights list from Wikipedia
 url = "https://en.wikipedia.org/wiki/Uncrewed_spaceflights_to_the_International_Space_Station"
-response = requests.get(url, headers=headers)
-html = response.text
+started = time.time()
+output_path = Path(WEB_ASSETS_FOLDER) / "flights_supply.json"
+session = wikipedia_session()
+html = fetch_wikipedia_html(session, url)
 
 soup = BeautifulSoup(html, "html.parser")
 
@@ -239,21 +241,26 @@ def clean_data(x):
 
 data = clean_data(data)
 
-# Second pass: Fetch additional information from each spacecraft's Wikipedia page
-for entry in data:
+# Second pass: enrich new or edited articles during incremental updates.
+detail_keys = (
+    "docking_port",
+    "infobox_image_caption",
+    "infobox_image_url",
+    "spacecraft",
+    "spacecraft_type",
+    "spacecraft_details",
+)
+for entry in missions_to_fetch(
+    session, data, output_path, "spacecraft_link", detail_keys, "--incremental" in sys.argv
+):
     spacecraft_link = entry.get("spacecraft_link", "")
     if spacecraft_link:
         print(f"Processing spacecraft URL: {spacecraft_link}")
-        # Build full URL if necessary
-        if spacecraft_link.startswith("/"):
-            spacecraft_link = "https://en.wikipedia.org" + spacecraft_link
-
+        spacecraft_link = urljoin(url, spacecraft_link)
+        spacecraft_html = fetch_wikipedia_html(session, spacecraft_link, missing_ok=True)
+        if spacecraft_html is None:
+            continue
         try:
-            resp = requests.get(spacecraft_link, headers=headers)
-            if resp.status_code != 200:
-                continue
-
-            spacecraft_html = resp.text
             spacecraft_soup = BeautifulSoup(spacecraft_html, "html.parser")
 
             # Look for the infobox table
@@ -326,10 +333,6 @@ for entry in data:
                                         )  # Updated key
                                         break
                             current_row = current_row.next_sibling
-
-            # Pause briefly between requests to be polite to the server
-            time.sleep(0.5)
-
         except Exception as e:
             print(f"Error processing {spacecraft_link}: {e}")
 
@@ -337,8 +340,6 @@ for entry in data:
 data.sort(key=lambda x: x.get("launch_date", ""))
 
 # Write the data to a JSON file
-output_path = os.path.join(WEB_ASSETS_FOLDER, "flights_supply.json")
-with open(output_path, "w", encoding="utf-8") as jsonfile:
-    json.dump(data, jsonfile, ensure_ascii=False, indent=4)
+write_flights(output_path, data, started)
 
 print(f"Uncrewed flight data has been successfully extracted to {output_path}")

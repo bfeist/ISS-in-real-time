@@ -111,22 +111,30 @@ def fetch_single_api_query(query_config):
 
     params = {"query": query, "return": return_fields, "key": api_key}
 
-    try:
-        response = requests.get(API_ENDPOINT, params=params, timeout=30)
-        response.raise_for_status()
-        data = response.json()
-
-        if isinstance(data, list):
-            return {"success": True, "data": data, "description": description}
+    for attempt in range(2):
+        try:
+            response = requests.get(API_ENDPOINT, params=params, timeout=30)
+            if attempt == 0 and 500 <= response.status_code < 600:
+                continue
+            response.raise_for_status()
+            data = response.json()
+        except (requests.Timeout, requests.ConnectionError) as exc:
+            if attempt == 0:
+                continue
+            reason = type(exc).__name__
+        except requests.HTTPError as exc:
+            reason = f"HTTP {exc.response.status_code}"
+        except (requests.RequestException, ValueError) as exc:
+            reason = type(exc).__name__
         else:
-            return {"success": False, "data": None, "description": description}
-    except (requests.RequestException, json.JSONDecodeError, KeyError) as e:
-        return {
-            "success": False,
-            "data": None,
-            "description": description,
-            "error": str(e),
-        }
+            if isinstance(data, list):
+                return data
+            if data == {"result": "SQL found no records that match the specified criteria"}:
+                return []
+            reason = "unexpected NASA response format"
+
+        # Requests exception strings can contain the API key in the query URL.
+        raise RuntimeError(f"NASA EOL {description} failed for {query}: {reason}") from None
 
 
 def fetch_all_api_data_parallel(formatted_date, progress=None, task_id=None):
@@ -245,38 +253,27 @@ def fetch_all_api_data_parallel(formatted_date, progress=None, task_id=None):
         }
 
         # Process results as they complete
-        for future in as_completed(future_to_query):
+        for completed, future in enumerate(as_completed(future_to_query), start=1):
             query_config = future_to_query[future]
-            result = future.result()
+            records = future.result()
             query_id = query_config["id"]
 
             # Update status based on result
-            if result["success"] and result["data"]:
-                query_status[query_id] = (
-                    "[green]✓[/green]"  # Green checkmark for success
-                )
-                record_count = len(result["data"])
-            elif result["success"] and not result["data"]:
-                query_status[query_id] = "[dim]0[/dim]"  # Dim zero for no data
-                record_count = 0
-            else:
-                query_status[query_id] = "[red]X[/red]"  # Red X for error
-                record_count = 0
+            query_status[query_id] = "[green]✓[/green]" if records else "[dim]0[/dim]"
 
             # Update progress display
             if progress and task_id:
-                completed = sum(1 for status in query_status.values() if status != "⏳")
                 progress.update(
                     task_id, completed=completed, description=update_progress_display()
                 )
 
             # Merge data if successful
-            if result["success"] and result["data"]:
+            if records:
                 table_prefix = query_config["table_prefix"]
 
                 # Merge into appropriate dataset
                 if table_prefix == "nadir":
-                    for record in result["data"]:
+                    for record in records:
                         key = (
                             record.get("nadir.mission"),
                             record.get("nadir.roll"),
@@ -287,7 +284,7 @@ def fetch_all_api_data_parallel(formatted_date, progress=None, task_id=None):
                             all_data_nadir[key] = {}
                         all_data_nadir[key].update(record)
                 else:  # frames
-                    for record in result["data"]:
+                    for record in records:
                         key = (
                             record.get("frames.mission"),
                             record.get("frames.roll"),

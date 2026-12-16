@@ -5,8 +5,8 @@ import argparse
 from datetime import datetime
 from dotenv import load_dotenv
 from rich.console import Console
+from batch_progress import Progress
 from rich.progress import (
-    Progress,
     SpinnerColumn,
     TextColumn,
     BarColumn,

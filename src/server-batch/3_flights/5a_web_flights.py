@@ -1,19 +1,25 @@
-from bs4 import BeautifulSoup
-import re
-import pprint
-from dotenv import load_dotenv
-import requests
 import os
-import json
+import re
+import sys
 import time
+from pathlib import Path
+from urllib.parse import urljoin
+
+from bs4 import BeautifulSoup
 from dateutil import parser
+from dotenv import load_dotenv
+from flight_updates import missions_to_fetch, write_flights
 from wikimedia import convert_wikimedia_url
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from wikipedia_client import fetch_wikipedia_html, wikipedia_session
 
 load_dotenv(dotenv_path="../../../.env")
 WEB_ASSETS_FOLDER = os.getenv("WEB_ASSETS_FOLDER")
 
 # Allowed table headings
 allowed_headings = {"Completed", "Current", "Replacement/Rescue"}
+TIME_DOCKED_LABEL = r"Timed?\s+docked:"
 
 
 # New helper function for date extraction
@@ -169,16 +175,10 @@ def clean_data(x):
 
 # First pass: scrape the flights list from Wikipedia
 url = "https://en.wikipedia.org/wiki/List_of_human_spaceflights_to_the_International_Space_Station"
-headers = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"
-}
-response = requests.get(url, headers=headers)
-
-# if response status is not 200, raise an error
-if response.status_code != 200:
-    raise Exception(f"Failed to load page {url}, status code: {response.status_code}")
-
-html = response.text
+started = time.time()
+output_path = Path(WEB_ASSETS_FOLDER) / "flights.json"
+session = wikipedia_session()
+html = fetch_wikipedia_html(session, url)
 
 soup = BeautifulSoup(html, "html.parser")
 
@@ -234,12 +234,14 @@ for table in tables:
         mission_text = mission_col.get_text(separator=" ", strip=True)
         launch_date = ""
         time_docked = ""
-        launch_match = re.search(r"Launch:\s*(.*?)\s*(Time docked:|$)", mission_text)
+        launch_match = re.search(
+            rf"Launch:\s*(.*?)\s*(?:{TIME_DOCKED_LABEL}|$)", mission_text
+        )
         if launch_match:
-            launch_date = extract_date(
-                launch_match.group(1).split("[")[0].strip()
-            ).split("T")[0]
-        time_match = re.search(r"Time docked:\s*(.*)", mission_text)
+            parsed_launch = extract_date(launch_match.group(1).split("[", 1)[0].strip())
+            if re.match(r"\d{4}-\d{2}-\d{2}T", parsed_launch):
+                launch_date = parsed_launch.split("T", 1)[0]
+        time_match = re.search(rf"{TIME_DOCKED_LABEL}\s*(.*)", mission_text)
         if time_match:
             time_docked = time_match.group(1).replace("~", "")
 
@@ -269,7 +271,6 @@ for table in tables:
             "spacecraft_type": "",
             "crew_launching": [],
             "crew_landing": [],
-            "launch_date": "",
             "landing_date": "",
             "infobox_image_url": "",
             "docking_events": [],  # New field to track multiple docking events
@@ -277,27 +278,30 @@ for table in tables:
         }
         data.append(entry)
 
-# Second pass: for each entry, scrape additional fields from the mission page infobox
-for entry in data:
+# Second pass: enrich new or edited articles during incremental updates.
+detail_keys = (
+    "duration",
+    "spacecraft",
+    "spacecraft_name",
+    "spacecraft_type",
+    "crew_launching",
+    "crew_landing",
+    "landing_date",
+    "infobox_image_url",
+    "docking_events",
+    "spacecraft_details",
+)
+for entry in missions_to_fetch(
+    session, data, output_path, "mission_name_url", detail_keys, "--incremental" in sys.argv
+):
     mission_url = entry.get("mission_name_url", "")
     print(f"Processing mission URL: {mission_url}")
-    # mission_url = "https://en.wikipedia.org/wiki/SpaceX_Crew-4"  # For testing
     if mission_url:
-        # Build full URL if necessary.
-        # Wikipedia now returns protocol-relative links (e.g.
-        # "//en.wikipedia.org/wiki/SpaceX_Crew-9") in addition to the older
-        # root-relative form ("/wiki/SpaceX_Crew-9"). Handle both so the
-        # second-pass request does not 404 (which previously wiped out crew,
-        # docking, and date data for every flight).
-        if mission_url.startswith("//"):
-            mission_url = "https:" + mission_url
-        elif mission_url.startswith("/"):
-            mission_url = "https://en.wikipedia.org" + mission_url
+        mission_url = urljoin(url, mission_url)
+        mission_html = fetch_wikipedia_html(session, mission_url, missing_ok=True)
+        if mission_html is None:
+            continue
         try:
-            resp = requests.get(mission_url, headers=headers)
-            if resp.status_code != 200:
-                continue
-            mission_html = resp.text
             mission_soup = BeautifulSoup(mission_html, "html.parser")
             # Look for the infobox table – using a lambda to check if 'infobox' is in its class list
             infobox = mission_soup.find("table", class_=lambda c: c and "infobox" in c)
@@ -589,9 +593,6 @@ for entry in data:
                             print(
                                 f"Error: Flight {entry['number']} ({entry['mission_name']}) has no crew launching or landing information."
                             )
-
-            # Pause briefly between requests to be polite to the server
-            time.sleep(0.5)
         except Exception as e:
             # Surface failures instead of silently swallowing them - a silent
             # except here previously hid a broken mission URL that wiped out
@@ -608,8 +609,6 @@ data.sort(key=lambda x: x["launch_date"])
 data = clean_data(data)
 
 # Write the enriched data to a new JSON file
-output_path = os.path.join(WEB_ASSETS_FOLDER, "flights.json")
-with open(output_path, "w", encoding="utf-8") as jsonfile:
-    json.dump(data, jsonfile, ensure_ascii=False, indent=4, sort_keys=True)
+write_flights(output_path, data, started, sort_keys=True)
 
 print("Flight data has been successfully enriched and extracted to flights.json")

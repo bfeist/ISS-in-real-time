@@ -19,7 +19,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, BinaryIO, Callable, Optional
 
 # Type alias for output callback
 OutputCallback = Callable[[str, str], None]  # (stream: "stdout"|"stderr", line: str)
@@ -115,12 +115,24 @@ class ScriptRunner:
         Returns:
             ScriptResult with execution details and captured output.
         """
-        args = args or []
+        return await self.run_command(
+            [self.python_executable, str(script_path), *(args or [])],
+            timeout_minutes=timeout_minutes, env=env, cwd=cwd, on_output=on_output,
+        )
+
+    async def run_command(
+        self,
+        cmd: list[str],
+        *,
+        timeout_minutes: Optional[float] = None,
+        env: Optional[dict[str, str]] = None,
+        cwd: Optional[Path] = None,
+        on_output: Optional[OutputCallback] = None,
+        stdin: BinaryIO | int | None = None,
+    ) -> ScriptResult:
+        """Stream a local command or an SSH session through the same callbacks."""
         timeout_minutes = timeout_minutes or self.default_timeout_minutes
         timeout_seconds = timeout_minutes * 60
-
-        # Build the command
-        cmd = [self.python_executable, str(script_path)] + args
 
         # Build environment
         process_env = os.environ.copy()
@@ -144,6 +156,7 @@ class ScriptRunner:
             # Create the subprocess
             process = await asyncio.create_subprocess_exec(
                 *cmd,
+                stdin=stdin,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 cwd=str(cwd) if cwd else None,
@@ -174,11 +187,11 @@ class ScriptRunner:
             if process is not None:
                 await self._terminate_process(process)
             raise
-        except FileNotFoundError:
-            error_message = f"Script not found: {script_path}"
+        except FileNotFoundError as e:
+            error_message = f"Executable or working directory not found: {e}"
             exit_code = -1
-        except PermissionError:
-            error_message = f"Permission denied: {script_path}"
+        except PermissionError as e:
+            error_message = f"Permission denied: {e}"
             exit_code = -1
         except OSError as e:
             error_message = f"OS error running script: {e}"
@@ -246,24 +259,28 @@ class ScriptRunner:
             if stream is None:
                 return
 
-            while True:
-                try:
-                    line_bytes = await stream.readline()
-                    if not line_bytes:
-                        break
+            def emit(data: bytes | bytearray) -> None:
+                line = data.decode("utf-8", errors="replace").rstrip("\r")
+                lines.append(line)
+                if on_output:
+                    try:
+                        on_output(stream_name, line)
+                    except Exception:
+                        pass
 
-                    # Decode with error handling for malformed output
-                    line = line_bytes.decode("utf-8", errors="replace").rstrip("\r\n")
-                    lines.append(line)
-
-                    if on_output:
-                        try:
-                            on_output(stream_name, line)
-                        except Exception:
-                            # Don't let callback errors break streaming
-                            pass
-                except Exception:
-                    break
+            # A list of processed dates can exceed StreamReader.readline's 64 KiB
+            # limit. Keep draining the pipe so the script can report its next line.
+            pending = bytearray()
+            while chunk := await stream.read(65536):
+                parts = chunk.split(b"\n")
+                pending.extend(parts[0])
+                if len(parts) > 1:
+                    emit(pending)
+                    for part in parts[1:-1]:
+                        emit(part)
+                    pending = bytearray(parts[-1])
+            if pending:
+                emit(pending)
 
         # Start reading both streams as a background task.
         # asyncio.gather() returns a Future, not a coroutine, so we must use
@@ -315,6 +332,14 @@ class ScriptRunner:
             return  # Already terminated
 
         try:
+            if process.stdin is not None:
+                # EOF tells the Unraid supervisor to stop uv and its Python child.
+                process.stdin.close()
+                try:
+                    await asyncio.wait_for(process.wait(), timeout=graceful_timeout)
+                    return
+                except asyncio.TimeoutError:
+                    pass
             if self._is_windows:
                 # Windows: terminate() sends CTRL_BREAK_EVENT or TerminateProcess
                 process.terminate()

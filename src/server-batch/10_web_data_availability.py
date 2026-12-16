@@ -5,8 +5,8 @@ import re  # new import for regex
 from dotenv import load_dotenv
 from datetime import datetime, timedelta
 from rich.console import Console
+from batch_progress import Progress
 from rich.progress import (
-    Progress,
     SpinnerColumn,
     TextColumn,
     BarColumn,

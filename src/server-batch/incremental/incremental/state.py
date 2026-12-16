@@ -157,24 +157,36 @@ class StateDatabase:
 
     SCHEMA_VERSION = 1
 
-    def __init__(self, db_path: Path):
+    def __init__(self, db_path: Path, *, read_only: bool = False):
         self.db_path = Path(db_path)
+        # A preview before the first run has no history or persistent state.
+        if read_only and not self.db_path.is_file():
+            self.db_path = Path(":memory:")
+        self._read_only = read_only and self.db_path != Path(":memory:")
         self._local = threading.local()
         self._write_lock = threading.Lock()
-        self._ensure_schema()
+        if not self._read_only:
+            self._ensure_schema()
+
+    def close(self) -> None:
+        if hasattr(self._local, "conn"):
+            self._local.conn.close()
+            del self._local.conn
 
     @property
     def _conn(self) -> sqlite3.Connection:
         """Get thread-local database connection."""
         if not hasattr(self._local, "conn"):
             self._local.conn = sqlite3.connect(
-                str(self.db_path),
+                self.db_path.resolve().as_uri() + "?mode=ro" if self._read_only else str(self.db_path),
+                uri=self._read_only,
                 check_same_thread=False,
                 timeout=30.0,
             )
             self._local.conn.row_factory = sqlite3.Row
             # Enable WAL mode for better concurrency
-            self._local.conn.execute("PRAGMA journal_mode=WAL")
+            if not self._read_only:
+                self._local.conn.execute("PRAGMA journal_mode=WAL")
             self._local.conn.execute("PRAGMA busy_timeout=30000")
         return self._local.conn
 
@@ -752,6 +764,16 @@ class StateDatabase:
             """,
                 (now, status, exit_code, error_message, error_traceback, run_id),
             )
+
+    def last_successful_run_date(self, pipeline_id: str, stage_id: str) -> Optional[date]:
+        """Date the most recent successful run of this stage started."""
+        row = self._conn.execute(
+            """SELECT started_at FROM pipeline_runs
+               WHERE pipeline_id = ? AND stage_id = ? AND status = 'success'
+               ORDER BY started_at DESC LIMIT 1""",
+            (pipeline_id, stage_id),
+        ).fetchone()
+        return datetime.fromisoformat(row["started_at"]).date() if row else None
 
     def get_run(self, run_id: int) -> Optional[PipelineRun]:
         """Get a specific run by ID."""
